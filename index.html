@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#FFE9A8">
+<title>Panen Buah</title>
+<meta name="description" content="Game mobile sederhana: geser keranjang untuk menangkap buah, hindari batu.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ctext y=%27.9em%27 font-size=%2790%27%3E%F0%9F%A5%AD%3C/text%3E%3C/svg%3E">
+<style>
+:root{
+  --sky:#FFE9A8; --leaf:#2F6B4F; --bark:#8A4B2A;
+  --rambutan:#E5432A; --ink:#1E2A24; --paper:#FFF8E1;
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{
+  height:100%;overflow:hidden;background:var(--sky);color:var(--ink);
+  font-family:ui-rounded,"Trebuchet MS","Segoe UI",system-ui,sans-serif;
+  touch-action:none;overscroll-behavior:none;user-select:none;-webkit-user-select:none;
+}
+canvas{display:block;width:100%;height:100%}
+
+.hud{
+  position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:flex-start;
+  padding:calc(env(safe-area-inset-top,0px) + 12px) 16px 0;pointer-events:none;
+}
+.score{font-size:44px;font-weight:900;line-height:1;letter-spacing:-.02em}
+.best{font-size:14px;font-weight:700;opacity:.7;margin-top:4px}
+.right{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.lives{font-size:24px;letter-spacing:2px}
+.mute{
+  pointer-events:auto;border:0;background:rgba(255,248,225,.85);color:var(--ink);
+  width:40px;height:40px;border-radius:50%;font-size:20px;cursor:pointer;
+}
+.mute:focus-visible,.btn:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+
+.overlay{
+  position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+  padding:24px;background:rgba(30,42,36,.45);
+}
+.overlay.hidden{display:none}
+.panel{
+  width:min(100%,340px);background:var(--paper);border-radius:28px 28px 28px 8px;
+  padding:28px 24px 24px;text-align:left;box-shadow:0 8px 0 var(--leaf);
+}
+.panel h1{font-size:34px;line-height:1.05;font-weight:900;letter-spacing:-.02em;margin-bottom:10px}
+.panel p{font-size:16px;line-height:1.45;margin-bottom:8px}
+.panel .big{font-size:18px;font-weight:800}
+.btn{
+  margin-top:14px;width:100%;border:0;border-radius:16px;padding:16px;
+  background:var(--rambutan);color:#fff;font:inherit;font-size:20px;font-weight:900;cursor:pointer;
+  box-shadow:0 5px 0 #A92D18;
+}
+.btn:active{transform:translateY(3px);box-shadow:0 2px 0 #A92D18}
+@media (prefers-reduced-motion:reduce){.btn:active{transform:none}}
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Area permainan Panen Buah"></canvas>
+
+<div class="hud" aria-live="polite">
+  <div>
+    <div class="score" id="score">0</div>
+    <div class="best" id="best">Rekor 0</div>
+  </div>
+  <div class="right">
+    <button class="mute" id="mute" aria-label="Matikan suara">🔊</button>
+    <div class="lives" id="lives" aria-label="Nyawa">❤️❤️❤️</div>
+  </div>
+</div>
+
+<div class="overlay" id="start">
+  <div class="panel">
+    <h1>Panen Buah</h1>
+    <p>Geser keranjang ke kiri dan kanan untuk menangkap buah yang jatuh.</p>
+    <p>Jangan tangkap batu 🪨. Buah yang jatuh ke tanah juga mengurangi nyawa.</p>
+    <button class="btn" id="btnStart">Mulai</button>
+  </div>
+</div>
+
+<div class="overlay hidden" id="pause">
+  <div class="panel">
+    <h1>Jeda</h1>
+    <p>Permainan dihentikan sementara.</p>
+    <button class="btn" id="btnResume">Lanjut</button>
+  </div>
+</div>
+
+<div class="overlay hidden" id="over">
+  <div class="panel">
+    <h1>Permainan selesai</h1>
+    <p class="big" id="finalScore">Skor 0</p>
+    <p id="finalBest">Rekor 0</p>
+    <button class="btn" id="btnAgain">Main lagi</button>
+  </div>
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  // ---------- Elemen ----------
+  var cv = document.getElementById('game');
+  var ctx = cv.getContext('2d');
+  var elScore = document.getElementById('score');
+  var elBest = document.getElementById('best');
+  var elLives = document.getElementById('lives');
+  var elMute = document.getElementById('mute');
+  var ovStart = document.getElementById('start');
+  var ovPause = document.getElementById('pause');
+  var ovOver = document.getElementById('over');
+
+  // ---------- Konstanta ----------
+  var FRUITS = ['🥭','🍌','🍉','🍍','🍊','🍎'];
+  var ROCK = '🪨';
+  var MAX_LIVES = 3;
+
+  // ---------- State ----------
+  var W = 0, H = 0, dpr = 1, scale = 1;
+  var state = 'ready'; // ready | play | pause | over
+  var score = 0, lives = MAX_LIVES, best = 0;
+  var items = [], pops = [];
+  var spawnTimer = 0, last = 0, shake = 0, time = 0;
+  var targetX = 0;
+  var keys = {left:false, right:false};
+  var muted = false, audio = null;
+  var basket = {x:0, y:0, w:110, h:55};
+
+  try { best = parseInt(localStorage.getItem('panenBuahBest'), 10) || 0; } catch(e) {}
+  try { muted = localStorage.getItem('panenBuahMuted') === '1'; } catch(e) {}
+
+  function clamp(v, a, b){ return Math.max(a, Math.min(b, v)); }
+
+  // ---------- Ukuran layar ----------
+  function resize(){
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth; H = window.innerHeight;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    scale = clamp(H / 700, 0.7, 1.4);
+    basket.w = clamp(W * 0.3, 90, 150);
+    basket.h = basket.w * 0.5;
+    basket.y = H - basket.h - 36;
+    if (!basket.x) basket.x = W / 2;
+    basket.x = clamp(basket.x, basket.w / 2, W - basket.w / 2);
+    targetX = basket.x;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---------- Suara ----------
+  function beep(freq, dur, type, vol, slideTo){
+    if (muted) return;
+    try {
+      if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+      if (audio.state === 'suspended') audio.resume();
+      var o = audio.createOscillator(), g = audio.createGain();
+      o.type = type || 'sine';
+      o.frequency.setValueAtTime(freq, audio.currentTime);
+      if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, audio.currentTime + dur);
+      g.gain.setValueAtTime(vol || 0.15, audio.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + dur);
+      o.connect(g); g.connect(audio.destination);
+      o.start(); o.stop(audio.currentTime + dur);
+    } catch(e) {}
+  }
+  function updateMuteButton(){
+    elMute.textContent = muted ? '🔇' : '🔊';
+    elMute.setAttribute('aria-label', muted ? 'Nyalakan suara' : 'Matikan suara');
+  }
+  elMute.addEventListener('click', function(){
+    muted = !muted;
+    try { localStorage.setItem('panenBuahMuted', muted ? '1' : '0'); } catch(e) {}
+    updateMuteButton();
+  });
+  elMute.addEventListener('pointerdown', function(e){ e.stopPropagation(); });
+  updateMuteButton();
+
+  // ---------- HUD ----------
+  function renderHud(){
+    elScore.textContent = score;
+    elBest.textContent = 'Rekor ' + best;
+    var s = '';
+    for (var i = 0; i < MAX_LIVES; i++) s += i < lives ? '❤️' : '🖤';
+    elLives.textContent = s;
+    elLives.setAttribute('aria-label', 'Nyawa tersisa ' + lives);
+  }
+
+  // ---------- Alur permainan ----------
+  function startGame(){
+    score = 0; lives = MAX_LIVES; items = []; pops = []; spawnTimer = 0.4; shake = 0;
+    basket.x = W / 2; targetX = basket.x;
+    ovStart.classList.add('hidden'); ovOver.classList.add('hidden'); ovPause.classList.add('hidden');
+    state = 'play';
+    renderHud();
+    beep(520, 0.12, 'triangle', 0.12, 780);
+  }
+  function endGame(){
+    state = 'over';
+    var isNew = score > best;
+    if (isNew) {
+      best = score;
+      try { localStorage.setItem('panenBuahBest', String(best)); } catch(e) {}
+    }
+    document.getElementById('finalScore').textContent = 'Skor ' + score;
+    document.getElementById('finalBest').textContent = isNew ? 'Rekor baru!' : 'Rekor ' + best;
+    ovOver.classList.remove('hidden');
+    renderHud();
+    beep(300, 0.5, 'sawtooth', 0.12, 80);
+  }
+  function pauseGame(){
+    if (state !== 'play') return;
+    state = 'pause';
+    ovPause.classList.remove('hidden');
+  }
+  function resumeGame(){
+    if (state !== 'pause') return;
+    ovPause.classList.add('hidden');
+    last = performance.now();
+    state = 'play';
+  }
+  function loseLife(){
+    lives--; shake = 0.25;
+    renderHud();
+    if (navigator.vibrate) { try { navigator.vibrate(60); } catch(e) {} }
+    beep(220, 0.25, 'square', 0.1, 110);
+    if (lives <= 0) endGame();
+  }
+
+  // ---------- Spawn ----------
+  function spawn(){
+    var rockChance = clamp(0.18 + score * 0.004, 0.18, 0.34);
+    var isRock = Math.random() < rockChance;
+    var r = (isRock ? 24 : 22 + Math.random() * 6) * scale;
+    var baseSpeed = Math.min(150 + score * 4, 460) * scale;
+    items.push({
+      x: r + Math.random() * (W - r * 2),
+      y: -r,
+      r: r,
+      vy: baseSpeed * (0.85 + Math.random() * 0.4),
+      rot: Math.random() * 6.28,
+      vr: (Math.random() - 0.5) * 3,
+      rock: isRock,
+      emoji: isRock ? ROCK : FRUITS[(Math.random() * FRUITS.length) | 0]
+    });
+  }
+
+  // ---------- Update ----------
+  function update(dt){
+    time += dt;
+
+    var kv = 520 * scale * 1.4;
+    if (keys.left) targetX -= kv * dt;
+    if (keys.right) targetX += kv * dt;
+    targetX = clamp(targetX, basket.w / 2, W - basket.w / 2);
+    basket.x += (targetX - basket.x) * Math.min(1, dt * 18);
+
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawn();
+      spawnTimer = Math.max(0.38, 1.0 - score * 0.011) * (0.8 + Math.random() * 0.4);
+    }
+
+    var groundY = H - 24;
+    for (var i = items.length - 1; i >= 0; i--) {
+      var it = items[i];
+      it.y += it.vy * dt;
+      it.rot += it.vr * dt;
+
+      var inX = Math.abs(it.x - basket.x) < basket.w / 2 + it.r * 0.3;
+      var inY = it.y + it.r * 0.6 >= basket.y && it.y < basket.y + basket.h * 0.6;
+      if (inX && inY) {
+        items.splice(i, 1);
+        if (it.rock) {
+          pops.push({x:it.x, y:basket.y - 10, t:0, text:'Aduh!', color:'#A92D18'});
+          loseLife();
+        } else {
+          score++;
+          pops.push({x:it.x, y:basket.y - 10, t:0, text:'+1', color:'#1E2A24'});
+          beep(660 + Math.min(score, 30) * 12, 0.1, 'triangle', 0.12, 990);
+          renderHud();
+        }
+        if (state !== 'play') return;
+        continue;
+      }
+      if (it.y - it.r > groundY) {
+        items.splice(i, 1);
+        if (!it.rock) {
+          pops.push({x:it.x, y:groundY - 6, t:0, text:'Jatuh', color:'#A92D18'});
+          loseLife();
+          if (state !== 'play') return;
+        }
+      }
+    }
+
+    for (var j = pops.length - 1; j >= 0; j--) {
+      pops[j].t += dt;
+      if (pops[j].t > 0.7) pops.splice(j, 1);
+    }
+    if (shake > 0) shake = Math.max(0, shake - dt);
+  }
+
+  // ---------- Gambar ----------
+  function drawBackground(){
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#FFE9A8');
+    g.addColorStop(1, '#FFCB77');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // matahari
+    ctx.fillStyle = '#FFB347';
+    ctx.beginPath(); ctx.arc(W * 0.78, H * 0.2, 46 * scale, 0, 6.283); ctx.fill();
+
+    // bukit belakang
+    ctx.fillStyle = '#5A9A72';
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    ctx.lineTo(0, H * 0.78);
+    ctx.quadraticCurveTo(W * 0.25, H * 0.66, W * 0.55, H * 0.8);
+    ctx.quadraticCurveTo(W * 0.8, H * 0.7, W, H * 0.77);
+    ctx.lineTo(W, H);
+    ctx.closePath(); ctx.fill();
+
+    // bukit depan
+    ctx.fillStyle = '#2F6B4F';
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    ctx.lineTo(0, H * 0.88);
+    ctx.quadraticCurveTo(W * 0.35, H * 0.8, W * 0.7, H * 0.9);
+    ctx.quadraticCurveTo(W * 0.9, H * 0.85, W, H * 0.89);
+    ctx.lineTo(W, H);
+    ctx.closePath(); ctx.fill();
+  }
+
+  function drawBasket(){
+    var x = basket.x, y = basket.y, w = basket.w, h = basket.h;
+    ctx.save();
+    ctx.translate(x, y);
+    // badan keranjang (trapesium)
+    ctx.fillStyle = '#8A4B2A';
+    ctx.beginPath();
+    ctx.moveTo(-w / 2, 0);
+    ctx.lineTo(w / 2, 0);
+    ctx.lineTo(w / 2 - w * 0.1, h);
+    ctx.lineTo(-w / 2 + w * 0.1, h);
+    ctx.closePath(); ctx.fill();
+    // anyaman
+    ctx.strokeStyle = '#C98A57'; ctx.lineWidth = 3;
+    for (var k = 1; k < 4; k++) {
+      var yy = h * k / 4;
+      ctx.beginPath(); ctx.moveTo(-w / 2 + w * 0.1 * (yy / h), yy); ctx.lineTo(w / 2 - w * 0.1 * (yy / h), yy); ctx.stroke();
+    }
+    for (var m = -2; m <= 2; m++) {
+      ctx.beginPath(); ctx.moveTo(m * w * 0.18, 0); ctx.lineTo(m * w * 0.15, h); ctx.stroke();
+    }
+    // bibir keranjang
+    ctx.fillStyle = '#5E301A';
+    var lip = Math.max(8, h * 0.18);
+    ctx.fillRect(-w / 2 - 4, -lip / 2, w + 8, lip);
+    ctx.restore();
+  }
+
+  function drawItems(){
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      ctx.save();
+      ctx.translate(it.x, it.y);
+      ctx.rotate(it.rot);
+      ctx.font = Math.round(it.r * 2) + 'px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+      ctx.fillText(it.emoji, 0, 0);
+      ctx.restore();
+    }
+  }
+
+  function drawPops(){
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '900 ' + Math.round(22 * scale) + 'px ui-rounded,"Trebuchet MS",system-ui,sans-serif';
+    for (var i = 0; i < pops.length; i++) {
+      var p = pops[i];
+      ctx.globalAlpha = 1 - p.t / 0.7;
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, p.x, p.y - p.t * 60);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function draw(){
+    ctx.save();
+    if (shake > 0) ctx.translate((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
+    drawBackground();
+    drawItems();
+    drawBasket();
+    drawPops();
+    ctx.restore();
+  }
+
+  // ---------- Loop ----------
+  function frame(now){
+    var dt = Math.min(0.05, (now - last) / 1000 || 0);
+    last = now;
+    if (state === 'play') update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- Kontrol ----------
+  function pointerToX(e){ targetX = clamp(e.clientX, basket.w / 2, W - basket.w / 2); }
+  cv.addEventListener('pointerdown', function(e){
+    if (state === 'play') pointerToX(e);
+    try { cv.setPointerCapture(e.pointerId); } catch(err) {}
+  });
+  cv.addEventListener('pointermove', function(e){
+    if (state === 'play' && (e.pointerType !== 'mouse' || e.buttons)) pointerToX(e);
+  });
+  window.addEventListener('keydown', function(e){
+    if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = true;
+    if (e.key === 'ArrowRight' || e.key === 'd') keys.right = true;
+    if (e.key === 'p' || e.key === 'Escape') { state === 'play' ? pauseGame() : resumeGame(); }
+  });
+  window.addEventListener('keyup', function(e){
+    if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = false;
+    if (e.key === 'ArrowRight' || e.key === 'd') keys.right = false;
+  });
+  document.addEventListener('visibilitychange', function(){ if (document.hidden) pauseGame(); });
+
+  document.getElementById('btnStart').addEventListener('click', startGame);
+  document.getElementById('btnAgain').addEventListener('click', startGame);
+  document.getElementById('btnResume').addEventListener('click', resumeGame);
+
+  // ---------- Mulai ----------
+  renderHud();
+  requestAnimationFrame(function(t){ last = t; requestAnimationFrame(frame); });
+
+})();
+</script>
+</body>
+</html>
